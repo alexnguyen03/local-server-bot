@@ -119,6 +119,45 @@ containers_of_stack() {
 }
 stack_state() { local l; l=$(containers_of_stack | paste -sd' ' -); echo "${l:-no containers for this stack}"; }
 
+# Remove only stopped containers belonging to this stack, after its replacement is healthy.
+cleanup_stopped_containers() {
+  local payload entries id name state err removed=0
+  if ! payload=$(curl -fsS -m 10 -b "$JAR" "$DOCKHAND_URL/api/containers?env=$DOCKHAND_ENV_ID&all=true" 2>&1); then
+    echo ">> container cleanup: could not list containers: ${payload: -180}"
+    return 0
+  fi
+  if ! jq -e 'if type=="array" then true else ((.containers // .data // null) | type=="array") end' <<<"$payload" >/dev/null; then
+    echo ">> container cleanup: Dockhand returned an unexpected container list"
+    return 0
+  fi
+  if ! entries=$(jq -r --arg p "${DOCKHAND_STACK}" '
+      (if type=="array" then . else (.containers // .data // []) end)
+      | .[]
+      | select((.labels // .Labels // {})["com.docker.compose.project"] == $p)
+      | select(((.state // .status // .State // "") | tostring | ascii_downcase) | test("^(exited|dead)([[:space:]]|$)"))
+      | [(.id // .Id // .ID // ""), (.name // ""), (.state // .status // .State // "")] | @tsv
+    ' <<<"$payload"); then
+    echo ">> container cleanup: could not parse Dockhand's container list"
+    return 0
+  fi
+  [ -n "$entries" ] || { echo ">> container cleanup: no stopped containers for $DOCKHAND_STACK"; return 0; }
+  while IFS=$'\t' read -r id name state; do
+    id="$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')"
+    if [[ ! "$id" =~ ^[0-9a-f]{12,64}$ ]]; then
+      echo ">> container cleanup: skipping $name (invalid or missing container ID)"
+      continue
+    fi
+    if err=$(curl -fsS -m 20 -b "$JAR" -X DELETE \
+        "$DOCKHAND_URL/api/containers/$id?env=$DOCKHAND_ENV_ID" 2>&1); then
+      removed=$((removed + 1))
+      echo ">> container cleanup: deleted $name ($state)"
+    else
+      echo ">> container cleanup: could not delete $name: ${err: -180}"
+    fi
+  done <<<"$entries"
+  echo ">> container cleanup done: deleted $removed stopped container(s) for $DOCKHAND_STACK"
+}
+
 # No HEALTH_URL: consider it done once the stack's containers are actually in the running state
 wait_running() {
   local start=$SECONDS end=$((SECONDS + ${CONTAINER_TIMEOUT:-90})) next=$((SECONDS + 15)) st
@@ -203,6 +242,7 @@ if redeploy "$TAG" && wait_healthy; then
   echo ">> done: $APP:$TAG (total $((SECONDS - T_ALL))s)"
   KEEP_PREV=$(cat "$STATE_FILE.prev" 2>/dev/null || true); [ "$KEEP_PREV" = "$TAG" ] && KEEP_PREV=""
   cleanup_old "$TAG" "$KEEP_PREV" || true
+  cleanup_stopped_containers || true
   host_prune || true
 else
   echo "!! deploy or health check failed for $TAG" >&2

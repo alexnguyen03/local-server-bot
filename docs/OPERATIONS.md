@@ -58,8 +58,11 @@ Have them type `/id` in the group to get their `user_id`. Add it to `ALLOWED_USE
 | Code 21 | A required tool is missing (git, skopeo, JDK 21, docker) |
 | Stack stuck `created`, no container | A required stack variable is missing in Dockhand, or the compose file has `pull_policy: never` |
 | "OK" but nothing's running | `HEALTH_URL` is empty; check directly in Dockhand |
+| Old containers remain after a deploy | A successful deploy removes stopped (`exited`/`dead`) containers labelled for that stack; check `deploy.log` for a Dockhand cleanup warning |
 | Restoring a previous build | `/auto_off`, `deploy uat <x> sha-xxxxxxx` (the tag must be one of the 2 builds still on CS), then `/auto_on` |
 | CS registry disk full | Enable `REGISTRY_STORAGE_DELETE_ENABLED=true`, run `registry garbage-collect` |
+
+Container cleanup runs only after the new stack passes its health/running check. It uses the Compose project label to scope removal to that stack, and leaves running containers and other stacks untouched. This is separate from `HOST_PRUNE`, which is an optional prune of unused images on the host.
 
 ## When LS is off
 
