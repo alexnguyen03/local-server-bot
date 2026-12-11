@@ -50,7 +50,7 @@ Have them type `/id` in the group to get their `user_id`. Add it to `ALLOWED_USE
 | Symptom | Check |
 |---|---|
 | Bot is silent | `systemctl status deploy-bot`; `tail -f /devops/bot/bot.log`; is LS asleep or offline |
-| Bot reports `NET` | LS's network is flaky; the watchdog restarts the bot itself after 15 minutes |
+| `NET` in bot logs | The watchdog logs Telegram connectivity failures and recoveries. If the outage exceeds 15 minutes by default, the watchdog exits so systemd restarts the bot. |
 | Command sits there, never runs | Queued behind another deploy (`flock`); look for the "waiting for a turn" line |
 | Build failed (code 20) | The `!!` and `|` lines in Telegram; `/devops/uat/.../build.log` |
 | Jib `RegistryCredentialsNotSentException` | The `sendCredentialsOverHttp` flag must be present in `build-local` (both the `-D` and `JAVA_TOOL_OPTIONS` forms) |

@@ -588,14 +588,6 @@ async def net_watchdog(app: Application) -> None:
             mins = (time.monotonic() - down_since) / 60
             log.info("NET   recovered after %.1f minute(s)", mins)
             down_since = None
-            if ALLOWED_CHAT is not None:
-                try:
-                    await app.bot.send_message(
-                        ALLOWED_CHAT,
-                        f"The bot's network connection recovered after {mins:.0f} minute(s) (commands sent during that time may have been delayed).",
-                        message_thread_id=THREAD)
-                except Exception:
-                    pass
 
 
 # ------------------------------------------------------------- lifecycle ----
