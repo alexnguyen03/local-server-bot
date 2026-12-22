@@ -23,16 +23,25 @@ from telegram import (
     BotCommandScopeAllGroupChats,
     BotCommandScopeAllPrivateChats,
     BotCommandScopeChat,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     Update,
 )
 from telegram.error import NetworkError, TimedOut
 from telegram.ext import (
     Application,
+    CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
     MessageHandler,
     filters,
 )
+
+OTHER_KB = InlineKeyboardMarkup([[
+    InlineKeyboardButton("🏓 Ping", callback_data="ping"),
+    InlineKeyboardButton("🆔 ID", callback_data="id"),
+    InlineKeyboardButton("❓ Help", callback_data="help"),
+]])
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -210,8 +219,8 @@ async def log_incoming(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cmd_id(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    thread = update.message.message_thread_id
-    await update.message.reply_text(
+    thread = update.effective_message.message_thread_id
+    await update.effective_message.reply_text(
         f"chat_id: {update.effective_chat.id}\nuser_id: {update.effective_user.id}\n"
         f"thread_id: {thread if thread else '(none: the group has no topics, or this is the General topic)'}"
     )
@@ -222,8 +231,20 @@ async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if not authorized(update):
         log.warning("DENY  /help denied: %s", who(update))
         return
-    await update.message.reply_text(HELP_TEXT, parse_mode="HTML")
+    await update.effective_message.reply_text(HELP_TEXT, parse_mode="HTML", reply_markup=OTHER_KB)
     log.info("DONE  /help for %s", who(update))
+
+
+async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """A user tapped one of the /ping, /id, /help inline buttons."""
+    q = update.callback_query
+    await q.answer()
+    if q.data == "id":
+        await cmd_id(update, ctx)
+    elif q.data == "help":
+        await cmd_help(update, ctx)
+    elif q.data == "ping":
+        await _run(update, "ping")
 
 
 async def run_job(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -680,6 +701,7 @@ def main() -> None:
     app.add_handler(MessageHandler(filters.ALL, log_incoming), group=-1)
     app.add_handler(CommandHandler("id", cmd_id))
     app.add_handler(CommandHandler("help", cmd_help))
+    app.add_handler(CallbackQueryHandler(on_button, pattern="^(ping|id|help)$"))
     for c in ("auto_on", "auto_off", "auto_status"):
         app.add_handler(CommandHandler(c, cmd_auto))
     for name in JOBS:
