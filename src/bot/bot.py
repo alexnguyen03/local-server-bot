@@ -128,54 +128,25 @@ for env in dict.fromkeys(s["env"] for s in SERVICES):   # distinct, keep first-s
             first_of_env = False
 
 
-def help_table() -> str:
-    if not help_rows:
-        return ""
-    # group into (env, content lines, indexes of project headings); the env cell spans all its rows
-    groups: list[tuple[str, list[str], set[int]]] = []
+def build_help() -> str:
+    # plain text (not <pre>) so Telegram keeps each /command clickable
+    parts = ["<b>Deploy commands</b>"]
     for r in help_rows:
         if r["first_of_env"]:
-            groups.append((r["env"], [], set()))
-        content = groups[-1][1]
+            parts += ["", f"<b>{html.escape(r['env'])}</b>"]
         if r["first_of_project"]:
-            groups[-1][2].add(len(content))
-            content.append(r["project"])
-        content.append("  " + r["cmd"])
-    env_w = max(len(env) for env, _, _ in groups)
-    content_w = max(len(line) for _, lines, _ in groups for line in lines)
-
-    def row(env: str, text: str) -> str:
-        return f"│ {env.ljust(env_w)} │ {text.ljust(content_w)} │"
-
-    full = f"├{'─' * (env_w + 2)}┼{'─' * (content_w + 2)}┤"
-    # a new project inside the same env: the merged env cell keeps going, so no divider across it
-    project_div = f"│{' ' * (env_w + 2)}├{'─' * (content_w + 2)}┤"
-    lines = [f"┌{'─' * (env_w + 2)}┬{'─' * (content_w + 2)}┐"]
-    for gi, (env, content, headings) in enumerate(groups):
-        if gi:
-            lines.append(full)
-        center = (len(content) - 1) // 2
-        for i, text in enumerate(content):
-            if i and i in headings:
-                lines.append(project_div)
-            lines.append(row(env if i == center else "", text))
-    lines.append(f"└{'─' * (env_w + 2)}┴{'─' * (content_w + 2)}┘")
-    return "\n".join(lines)
-
-
-def build_help() -> str:
-    parts = []
-    table = help_table()
-    if table:
-        parts += ["<b>Deploy commands</b>", f"<pre>{html.escape(table)}</pre>",
-                  "deploy: skipped when unchanged · redeploy: force anyway"]
+            parts.append(f"  <b>{html.escape(r['project'])}</b>")
+        parts.append(f"    {html.escape(r['cmd'])}")
+    if help_rows:
+        parts += ["", "deploy: skipped when unchanged · redeploy: force anyway"]
     if env_rows:
-        env_w = max(len(e) for e, _ in env_rows)
-        env_block = "\n".join(f"{e.ljust(env_w)}   {c}" for e, c in env_rows)
-        parts += ["<b>Env</b>", f"<pre>{html.escape(env_block)}</pre>"]
+        parts += ["", "<b>Env</b>"]
+        parts += [f"{html.escape(e)}: {html.escape(c)}" for e, c in env_rows]
     parts += [
+        "",
         "<b>Auto-deploy</b>",
         "/auto_status · /auto_on · /auto_off — auto-deploy when a new image shows up",
+        "",
         "<b>Other</b>",
         "/ping · /id · /help",
     ]
