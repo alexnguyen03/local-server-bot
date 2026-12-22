@@ -7,6 +7,7 @@ Environment variables (set in .env):
     ALLOWED_USER_IDS  comma-separated list of user ids (leave empty at first)
 """
 import asyncio
+import html
 import json
 import logging
 import os
@@ -98,25 +99,90 @@ SERVICES = [s for s in SERVICES if isinstance(s, dict) and s.get("env") and s.ge
 
 JOBS = {"ping": {"cwd": "/", "cmd": ["echo", "pong"], "timeout": 10, "desc": "Check the bot is alive"}}
 READONLY_JOBS = {"ping"}
-tree_lines = [DEVOPS_ROOT]
+help_rows: list[dict] = []
+env_rows: list[tuple[str, str]] = []
 for env in dict.fromkeys(s["env"] for s in SERVICES):   # distinct, keep first-seen order
     JOBS[f"status_{env}"] = deploy_job(f"status {env}", f"{env.upper()}: show the running build of each service", 60)
     READONLY_JOBS.add(f"status_{env}")
     # doctor is not readonly (not for OPEN_READONLY/the CI bot): it prints optional values too, not for everyone to see.
     JOBS[f"doctor_{env}"] = deploy_job(f"doctor {env}", f"{env.upper()}: check what's missing and what's set in service.env", 60)
-    tree_lines.append(f"└─ {env}   /status_{env}  /doctor_{env}")
+    env_name = env.upper()
+    env_rows.append((env_name, f"/status_{env}  /doctor_{env}"))
+    first_of_env = True
     for s in (x for x in SERVICES if x["env"] == env):
         key, base = s["project"].replace("-", "_"), f"deploy {env} {s['project']}"
         JOBS[f"deploy_{key}_{env}"] = deploy_job(base, f"{env.upper()}: deploy {s['project']} (skipped if unchanged)")
         JOBS[f"redeploy_{key}_{env}"] = deploy_job(f"{base} force", f"{env.upper()}: FORCE redeploy {s['project']} even if unchanged")
-        line = f"   {s['project']}   /deploy_{key}_{env}  /redeploy_{key}_{env} (force)"
+        cmds = [f"/deploy_{key}_{env}", f"/redeploy_{key}_{env} (force)"]
         if s.get("dry"):
             JOBS[f"dry_{key}_{env}"] = deploy_job(f"{base} dry", f"{env.upper()}: dry run {s['project']} (no deploy)", 300)
-            line += f"  /dry_{key}_{env} (dry run)"
-        tree_lines.append(line)
-tree_lines += ["", "deploy: skipped when unchanged. redeploy: force it anyway.",
-               "/auto_status  /auto_on  /auto_off   auto-deploy when a new image shows up", "/ping  /id  /help"]
-TREE = "\n".join(tree_lines)   # shown on /help
+            cmds.append(f"/dry_{key}_{env} (dry run)")
+        for i, cmd in enumerate(cmds):
+            help_rows.append({
+                "env": env_name if first_of_env else "",
+                "project": s["project"] if i == 0 else "",
+                "cmd": cmd,
+                "first_of_env": first_of_env,
+                "first_of_project": i == 0,
+            })
+            first_of_env = False
+
+
+def help_table() -> str:
+    if not help_rows:
+        return ""
+    # group into (env, content lines, indexes of project headings); the env cell spans all its rows
+    groups: list[tuple[str, list[str], set[int]]] = []
+    for r in help_rows:
+        if r["first_of_env"]:
+            groups.append((r["env"], [], set()))
+        content = groups[-1][1]
+        if r["first_of_project"]:
+            groups[-1][2].add(len(content))
+            content.append(r["project"])
+        content.append("  " + r["cmd"])
+    env_w = max(len(env) for env, _, _ in groups)
+    content_w = max(len(line) for _, lines, _ in groups for line in lines)
+
+    def row(env: str, text: str) -> str:
+        return f"│ {env.ljust(env_w)} │ {text.ljust(content_w)} │"
+
+    full = f"├{'─' * (env_w + 2)}┼{'─' * (content_w + 2)}┤"
+    # a new project inside the same env: the merged env cell keeps going, so no divider across it
+    project_div = f"│{' ' * (env_w + 2)}├{'─' * (content_w + 2)}┤"
+    lines = [f"┌{'─' * (env_w + 2)}┬{'─' * (content_w + 2)}┐"]
+    for gi, (env, content, headings) in enumerate(groups):
+        if gi:
+            lines.append(full)
+        center = (len(content) - 1) // 2
+        for i, text in enumerate(content):
+            if i and i in headings:
+                lines.append(project_div)
+            lines.append(row(env if i == center else "", text))
+    lines.append(f"└{'─' * (env_w + 2)}┴{'─' * (content_w + 2)}┘")
+    return "\n".join(lines)
+
+
+def build_help() -> str:
+    parts = []
+    table = help_table()
+    if table:
+        parts += ["<b>Deploy commands</b>", f"<pre>{html.escape(table)}</pre>",
+                  "deploy: skipped when unchanged · redeploy: force anyway"]
+    if env_rows:
+        env_w = max(len(e) for e, _ in env_rows)
+        env_block = "\n".join(f"{e.ljust(env_w)}   {c}" for e, c in env_rows)
+        parts += ["<b>Env</b>", f"<pre>{html.escape(env_block)}</pre>"]
+    parts += [
+        "<b>Auto-deploy</b>",
+        "/auto_status · /auto_on · /auto_off — auto-deploy when a new image shows up",
+        "<b>Other</b>",
+        "/ping · /id · /help",
+    ]
+    return "\n".join(parts)
+
+
+HELP_TEXT = build_help()   # shown on /help
 
 # when a deploy is skipped because nothing changed, the bot suggests the matching force command
 FORCE_HINT = {n: n.replace("deploy_", "redeploy_", 1) for n in JOBS if n.startswith("deploy_")}
@@ -185,7 +251,7 @@ async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if not authorized(update):
         log.warning("DENY  /help denied: %s", who(update))
         return
-    await update.message.reply_text(TREE)
+    await update.message.reply_text(HELP_TEXT, parse_mode="HTML")
     log.info("DONE  /help for %s", who(update))
 
 
