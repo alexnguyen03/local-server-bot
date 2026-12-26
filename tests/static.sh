@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # End-to-end check of BUILD_MODE=static against a throwaway repo and web root. Run: bash tests/static.sh
 set -euo pipefail
-BIN="$(cd "$(dirname "$0")/../src/bin" && pwd)"
+SRC="$(cd "$(dirname "$0")/../src/bin" && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
-export DEVOPS_ROOT="$T/devops" GH_GIT_BASE="file://$T/git" DEPLOY_STATIC="$BIN/deploy-static" DEPLOY_BIN="$BIN/deploy"
+export DEVOPS_ROOT="$T/devops" GH_GIT_BASE="file://$T/git"
+BIN="$DEVOPS_ROOT/bin"; mkdir -p "$BIN"; install -m 755 "$SRC"/* "$BIN"   # same modes as ops/install.sh
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 repo="$T/git/me/site.git"; web="$T/www/site"; svc="$DEVOPS_ROOT/prod/site"
 mkdir -p "$repo" "$svc"
@@ -38,7 +39,7 @@ bot force; check "STATIC_DIR can't leave the repo"   '[ $rc = 78 ]'
 config 'WEB_ROOT="/var/www/x;id"'
 bot force; check "unsafe WEB_ROOT is rejected"       '[ $rc = 78 ]'
 
-config; sleep 1; bot force; sleep 1; bot force
+config; bot force; bot force
 check "only 3 releases are kept"                     '[ $rc = 0 ] && [ "$(ls "$web/releases" | wc -l)" = 3 ] && [ "$(live)" = v2 ]'
 rm "$web/current"; mkdir "$web/current"; echo mine > "$web/current/index.html"
 bot force; check "a real 'current' folder is never overwritten" '[ $rc = 23 ] && [ "$(live)" = mine ]'

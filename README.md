@@ -1,6 +1,6 @@
 # local-server-bot
 
-Automated deploy system for internal apps: build the image, push it into an internal registry, redeploy the stack on Dockhand, and control/report results through Telegram.
+Automated deploy system for internal apps: build the image, push it into an internal registry, redeploy the stack on Dockhand, and control/report results through Telegram. Plain websites can skip Docker and [go straight to nginx](#static-sites-nginx-no-docker).
 
 This README has two parts: **[For users](#for-users)** — install, configure, and run it, never touching the source — and **[For developers](#for-developers)** — how it's built, and how to work on it.
 
@@ -44,7 +44,7 @@ This generates, from the samples, everything the install step didn't touch: `ops
 
 Then fill in by hand:
 - `/devops/bot/.env` — `BOT_TOKEN`, `ALLOWED_CHAT_ID` (get it via `/id` in the Telegram group once the bot is running), `ALLOWED_USER_IDS`.
-- Each `service.env` it created — `GH_REPO`/`APP`/`DOCKHAND_STACK` at minimum.
+- Each `service.env` it created — `GH_REPO`/`APP`/`DOCKHAND_STACK` at minimum (different for [static sites](#static-sites-nginx-no-docker)).
 - `common.env` and `.secrets` per environment — these two aren't generated for you, see [examples/](examples) and run `lsb init` again afterwards if you want — it'll just confirm nothing's missing.
 
 Run `lsb doctor` any time to check what's still missing.
@@ -137,9 +137,48 @@ prod/webadmin
 
 Only `payments-api`/`uat` has `/dry_payments_api_uat`, because `"dry": true` was only set on that one block — add it to another block to get a dry-run command there too. Auto-deploy defaults to every service with `"auto": true` (here: `deploy_payments_api_uat,deploy_webadmin_uat`), overridable per-bot in `.env`'s `AUTO_DEPLOY` without reinstalling.
 
-### Static sites (nginx, no Docker)
+## Static sites (nginx, no Docker)
 
-A block with `"type": "static"` deploys a plain website instead: the bot pulls the repo, builds it if needed, and publishes it to nginx on LS or on another server over SSH. Same Telegram commands, no registry or Dockhand. See [docs/OPERATIONS.md](docs/OPERATIONS.md#adding-a-static-site-nginx-no-docker).
+For a plain website such as a landing page: push your code, tap the deploy command in Telegram, done. The bot pulls the latest commit, runs a build command if there is one, and publishes one folder for nginx, on LS itself or on another server over SSH. No image, registry or Dockhand involved.
+
+1. Add a block with `"type": "static"` to `ops/structure.json`, then run `sudo lsb init`:
+
+   ```json
+   { "env": "prod", "project": "landing", "type": "static" }
+   ```
+
+   Keep the name short: Telegram limits commands to 32 characters, and `redeploy_<project>_<env>` has to fit.
+
+2. Fill in the `/devops/prod/landing/service.env` it created:
+
+   | Key | Meaning |
+   |---|---|
+   | `GH_REPO` | `<owner>/<repo>` on GitHub |
+   | `BUILD_BRANCH` | Branch to deploy, e.g. `main` |
+   | `STATIC_DIR` | Folder to publish, e.g. `public` or `dist`. Must contain `index.html` |
+   | `WEB_ROOT` | Folder on the web server, e.g. `/var/www/landing` |
+   | `BUILD_CMD` | Optional, in quotes, e.g. `"npm ci && npm run build"` |
+   | `STATIC_HOST` | Optional `user@host` over SSH. Empty = nginx runs on LS |
+   | `HEALTH_URL` | Optional. If it doesn't answer after a deploy, the previous version is restored |
+
+   A private repo also needs `GH_COMPOSE_TOKEN` (Contents: read on that repo) in `/devops/prod/.secrets`. `common.env` isn't needed.
+
+3. Point nginx at `<WEB_ROOT>/current` (once; later deploys need no reload):
+
+   ```nginx
+   server {
+       listen 80;
+       server_name example.com;
+       root /var/www/landing/current;
+       index index.html;
+       error_page 404 /404.html;
+       location / { try_files $uri $uri/ =404; }
+   }
+   ```
+
+4. Run `sudo lsb update`, check with `/doctor_prod`, then deploy with `/deploy_landing_prod`.
+
+The last 3 versions are kept on the web server, and a failed build leaves the current one live. SSH setup, rollback and troubleshooting: [docs/OPERATIONS.md](docs/OPERATIONS.md#adding-a-static-site-nginx-no-docker).
 
 ## Read next
 
@@ -165,6 +204,7 @@ flowchart LR
     BOT["bot.py"] --> DBOT["deploy-bot"] --> DEP["deploy"]
     DEP -->|"flow 1: mirror"| MIR["skopeo copy"]
     DEP -->|"flow 2: build on LS"| BLD["git fetch + build"]
+    DEP -->|"flow 3: static site"| STA["git fetch + BUILD_CMD"]
   end
 
   subgraph VPN["Company internal network (CS) — LS only reaches it over VPN"]
@@ -177,6 +217,7 @@ flowchart LR
   MIR --> REG
   BLD -->|"push image over VPN"| REG
   REG --> DH --> RUN
+  STA -->|"copy, locally or over SSH"| WEB["nginx"]
   TG <--> BOT
 ```
 
@@ -184,7 +225,7 @@ CS has no outbound internet and nothing from outside can call into it either; LS
 
 ## Release pipeline
 
-`.github/workflows/release.yml` runs on every push to `main`: syntax-checks every script in `src/bin/*` and `bot.py`, packages `src/`, `ops/`, `examples/` into a tarball, and publishes it as a rolling `latest` GitHub Release (tag and release both get recreated each time, so it always tracks `main`'s current HEAD). `install.sh`/`install.ps1`/`lsb install` all fetch that same tarball.
+`.github/workflows/release.yml` runs on every push to `main`: syntax-checks every script in `src/bin/*` and `bot.py`, runs `tests/static.sh`, packages `src/`, `ops/`, `examples/` into a tarball, and publishes it as a rolling `latest` GitHub Release (tag and release both get recreated each time, so it always tracks `main`'s current HEAD). `install.sh`/`install.ps1`/`lsb install` all fetch that same tarball.
 
 ## Working from a local checkout
 
@@ -208,6 +249,7 @@ src/bin/deploy-bot      the safe gateway between the bot and deploy (allowlist, 
 src/bin/build-local     build on LS (Jib or Docker) and push straight to CS
 src/bin/resolve-tag.sh  find the latest tag on GHCR (flow 1)
 src/bin/lsb             CLI wrapper (install/init/update/start/stop/deploy/status/doctor), installed onto PATH
+tests/static.sh         end-to-end test of the static site flow (Linux/WSL)
 examples/               sample config (no real secrets)
 ops/install.sh          install|init|start|stop — the real installer, called by every entry point below
 ops/install-service.sh  systemd unit install, called by 'start'

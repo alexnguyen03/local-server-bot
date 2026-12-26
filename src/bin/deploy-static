@@ -78,7 +78,7 @@ on_web() {   # run a command where nginx lives
 switch_to() { on_web "ln -sfn '$1' '$WEB_ROOT/.current.new' && mv -T '$WEB_ROOT/.current.new' '$WEB_ROOT/current'" 2>> "$BLOG" < /dev/null; }
 
 # upload next to the live release, then swap the symlink: visitors never see a half-copied site
-rel="releases/$tag-$(date +%s)"; new="$WEB_ROOT/$rel"
+rel="releases/$tag-$(date +%s%N)"; new="$WEB_ROOT/$rel"
 log "static: publishing to ${STATIC_HOST:+$STATIC_HOST:}$new"
 tar -C "$out" --exclude=./.git -cf - . 2>> "$BLOG" \
   | on_web "mkdir -p '$new' && tar -C '$new' --no-same-owner -xf - && chmod -R u+w,a+rX '$new'" 2>> "$BLOG" \
