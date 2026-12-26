@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# deploy-static --resolve [<tag>]   print the full commit for <tag> (empty = latest on BUILD_BRANCH)
+# deploy-static <commit>            fetch that commit, build it if needed, publish it for nginx
+# Called by `deploy` when service.env has BUILD_MODE=static. No Docker, registry or Dockhand involved.
+# Progress lines (>> / !!) go to stderr; the full log is at $SERVICE_DIR/build.log.
+#   GH_REPO       repo holding the site
+#   BUILD_BRANCH  branch to track
+#   STATIC_DIR    folder to publish, relative to the repo (e.g. public, dist); must contain index.html
+#   WEB_ROOT      folder on the web server; nginx must point at $WEB_ROOT/current
+#   BUILD_CMD     optional, run at the repo root before publishing (e.g. "npm ci && npm run build")
+#   STATIC_HOST   optional user@host reached over SSH; empty = nginx runs on this machine
+#   HEALTH_URL    optional, checked after the switch; on failure the previous release is restored
+#   BUILD_TIMEOUT seconds, default 1200
+set -euo pipefail
+
+BLOG="$SERVICE_DIR/build.log"
+KEEP=3   # releases kept on the web server
+log()  { echo ">> $*" >&2; echo ">> $*" >> "$BLOG"; }
+fail() { echo "!! $1" >&2; echo "!! $1" >> "$BLOG"; exit "${2:-20}"; }
+
+for v in GH_REPO BUILD_BRANCH STATIC_DIR WEB_ROOT; do
+  [ -n "${!v:-}" ] || fail "static site: missing variable $v in service.env" 78
+done
+# these end up inside a shell command on the web server
+[[ "$WEB_ROOT" =~ ^(/[A-Za-z0-9_-][A-Za-z0-9._-]*){2,}$ ]] || fail "invalid WEB_ROOT: $WEB_ROOT (absolute path, at least two levels, e.g. /var/www/mysite)" 78
+[[ "${STATIC_HOST:-}" =~ ^([A-Za-z0-9_][A-Za-z0-9._@-]*)?$ ]] || fail "invalid STATIC_HOST: $STATIC_HOST (user@host)" 78
+
+BASE="${GH_GIT_BASE:-https://github.com}"
+TOKEN="${GH_COMPOSE_TOKEN:-${GHCR_PAT:-}}"
+export GIT_TERMINAL_PROMPT=0
+if [ -n "$TOKEN" ]; then   # a public repo works without one; via env so the token never shows up in the process list
+  GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0
+fi
+
+if [ "${1:-}" = --resolve ]; then
+  ref="${2:-}"
+  if [ -z "$ref" ]; then
+    ref="$(git ls-remote "$BASE/$GH_REPO.git" "refs/heads/$BUILD_BRANCH" 2>/dev/null | awk 'NR==1{print $1}')" || true
+  elif [[ "$ref" == sha-* ]]; then   # git can't fetch a short hash, GitHub can expand it
+    ref="$(curl -fsS --max-time 30 ${TOKEN:+-H "Authorization: Bearer $TOKEN"} -H "Accept: application/vnd.github.sha" \
+      "${GH_API:-https://api.github.com}/repos/$GH_REPO/commits/${ref#sha-}" 2>/dev/null)" || true
+  fi
+  [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || fail "could not find ${2:-branch '$BUILD_BRANCH'} in $GH_REPO (wrong branch/repo/commit, or the token lacks Contents:read)" 10
+  echo "$ref"; exit 0
+fi
+
+sha="$1"; tag="sha-${sha:0:7}"
+command -v git >/dev/null || fail "git missing on LS" 21
+: > "$BLOG"
+src="${BUILD_ROOT:-${DEVOPS_ROOT:-/devops}/.build}/${SERVICE_TARGET//\//-}"
+trap 'rm -rf "$src"' EXIT
+
+log "static: fetching $GH_REPO@$BUILD_BRANCH ${sha:0:7}"
+rm -rf "$src"; mkdir -p "$src"
+( cd "$src"
+  git init -q
+  git fetch -q --depth 1 "$BASE/$GH_REPO.git" "$sha"
+  git checkout -q --detach FETCH_HEAD ) >> "$BLOG" 2>&1 || fail "fetching source $GH_REPO@${sha:0:7} failed. Full log: $BLOG" 10
+
+if [ -n "${BUILD_CMD:-}" ]; then
+  log "static: running BUILD_CMD"
+  # env -i: the repo's build code doesn't get to see the tokens loaded from .secrets
+  if ! ( cd "$src" && env -i HOME="${HOME:-/root}" PATH="$PATH" LANG=C.UTF-8 CI=1 \
+         timeout -k 15 "${BUILD_TIMEOUT:-1200}" bash -c "$BUILD_CMD" ) >> "$BLOG" 2>&1 < /dev/null 9>&-; then
+    tail -n 15 "$BLOG" | cut -c1-300 | sed 's/^/   | /' >&2
+    fail "BUILD_CMD failed or exceeded ${BUILD_TIMEOUT:-1200}s. Full log: $BLOG" 20
+  fi
+fi
+
+out="$(realpath -m "$src/$STATIC_DIR")"
+case "$out/" in "$(realpath "$src")"/*) ;; *) fail "STATIC_DIR points outside the repo: $STATIC_DIR" 78 ;; esac
+[ -f "$out/index.html" ] || fail "no index.html in '$STATIC_DIR', refusing to publish (check STATIC_DIR and BUILD_CMD). Full log: $BLOG" 20
+
+on_web() {   # run a command where nginx lives
+  if [ -n "${STATIC_HOST:-}" ]; then ssh -o BatchMode=yes -o ConnectTimeout=15 "$STATIC_HOST" "$1"; else bash -c "$1"; fi
+}
+switch_to() { on_web "ln -sfn '$1' '$WEB_ROOT/.current.new' && mv -T '$WEB_ROOT/.current.new' '$WEB_ROOT/current'" 2>> "$BLOG" < /dev/null; }
+
+# upload next to the live release, then swap the symlink: visitors never see a half-copied site
+rel="releases/$tag-$(date +%s)"; new="$WEB_ROOT/$rel"
+log "static: publishing to ${STATIC_HOST:+$STATIC_HOST:}$new"
+tar -C "$out" --exclude=./.git -cf - . 2>> "$BLOG" \
+  | on_web "mkdir -p '$new' && tar -C '$new' --no-same-owner -xf - && chmod -R u+w,a+rX '$new'" 2>> "$BLOG" \
+  || fail "could not copy the site to ${STATIC_HOST:-this machine}:$WEB_ROOT (SSH key, folder permission or disk space). Full log: $BLOG" 23
+prev="$(on_web "readlink '$WEB_ROOT/current' || true" 2>> "$BLOG" < /dev/null)" || fail "could not read $WEB_ROOT/current. Full log: $BLOG" 23
+switch_to "$rel" || fail "could not switch $WEB_ROOT/current (it must be a symlink or not exist yet). Full log: $BLOG" 23
+
+if [ -n "${HEALTH_URL:-}" ] && ! curl -fsS -o /dev/null --max-time 10 --retry 3 --retry-delay 2 "$HEALTH_URL" 2>> "$BLOG"; then
+  if [ -n "$prev" ] && switch_to "$prev"; then log "rolled back to $prev"; fi
+  fail "health check failed: $HEALTH_URL. Full log: $BLOG" 24
+fi
+
+# names end in a timestamp, so the newest KEEP are easy to pick; a failed cleanup doesn't fail the deploy
+on_web "cd '$WEB_ROOT/releases' && ls -1 | grep -E '^sha-[0-9a-f]{7}-[0-9]+\$' | sort -t- -k3,3nr | tail -n +$((KEEP + 1)) | while read -r r; do rm -rf \"./\$r\"; echo \">> cleanup: deleted \$r\"; done" 2>> "$BLOG" < /dev/null >&2 \
+  || log "cleanup of old releases failed, ignored"
+log "static: $tag is live"

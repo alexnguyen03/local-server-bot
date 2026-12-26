@@ -348,6 +348,8 @@ def format_deploy_result(name: str, rc: int, text: str) -> str:
                 raw_env = env_file.read_text(encoding="utf-8", errors="replace")
                 if re.search(r"^BUILD_MODE\s*=\s*local\b", raw_env, re.M):
                     mode = "LOCAL BUILD"
+                elif re.search(r"^BUILD_MODE\s*=\s*static\b", raw_env, re.M):
+                    mode = "STATIC SITE"
                 if not app:
                     m_app = re.search(r"^APP\s*=\s*(\S+)", raw_env, re.M)
                     if m_app:
@@ -384,7 +386,7 @@ def format_deploy_result(name: str, rc: int, text: str) -> str:
                 out.append(f'🛠  Build "{app_label}" : skipped (already on CS)')
             elif build_from and build_to:
                 out.append(f'🛠  Build "{app_label}" : from {build_from} to {build_to}, take : {_fmt_dur(build_dur)}')
-        else:
+        elif mode != "STATIC SITE":
             if mirror_skipped:
                 out.append(f'📦 Mirror "{app_label}" : skipped (already on CS)')
             elif mirror_from and mirror_to:
@@ -398,7 +400,7 @@ def format_deploy_result(name: str, rc: int, text: str) -> str:
 
     # Failure case
     if not log_path and target:
-        if rc in (20, 21, 22) or "build on LS failed" in text:
+        if mode == "STATIC SITE" or rc in (20, 21, 22) or "build on LS failed" in text:
             log_path = f"{DEVOPS_ROOT}/{target}/build.log"
         else:
             log_path = f"{DEVOPS_ROOT}/{target}/deploy.log"

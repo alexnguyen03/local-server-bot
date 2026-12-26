@@ -12,6 +12,7 @@ ROOT="${DEVOPS_ROOT:-/devops}"
 CORE="${DEPLOY_CORE:-$ROOT/bin/deploy-core.sh}"
 RESOLVE="${RESOLVE_TAG:-$ROOT/bin/resolve-tag.sh}"
 BUILD_LOCAL="${BUILD_LOCAL:-$ROOT/bin/build-local}"
+DEPLOY_STATIC="${DEPLOY_STATIC:-$ROOT/bin/deploy-static}"
 
 usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 64; }
 die()   { echo "deploy: $1" >&2; exit "${2:-1}"; }
@@ -76,7 +77,7 @@ set -a
 set +a
 
 : "${GH_REPO:?service.env is missing GH_REPO}"
-: "${DOCKHAND_STACK:?service.env is missing DOCKHAND_STACK}"
+[ "${BUILD_MODE:-}" = static ] || : "${DOCKHAND_STACK:?service.env is missing DOCKHAND_STACK}"
 TRACK_TAG="${TRACK_TAG:-latest}"
 
 # one at a time per project: a second concurrent run waits its turn
@@ -93,6 +94,24 @@ flock -w "${LOCK_WAIT:-900}" 9 || die "$target is being deployed by another proc
 BUILD_MODE="${BUILD_MODE:-ghcr}"
 last="$(cat "$dir/last-deployed" 2>/dev/null || true)"
 last_compose="$(cat "$dir/last-compose" 2>/dev/null || true)"
+
+# BUILD_MODE=static: a plain website served by nginx. No image, compose or Dockhand, so it ends here.
+if [ "$BUILD_MODE" = static ]; then
+  export SERVICE_DIR="$dir" SERVICE_TARGET="$target"
+  echo "deploy: mode=STATIC SITE  app=$GH_REPO  running=${last:-unknown}"
+  sha="$(bash "$DEPLOY_STATIC" --resolve "$tag")" || exit $?
+  tag="sha-${sha:0:7}"
+  echo "deploy: $target  tag=$tag  (currently running: ${last:-unknown})"
+  if [ "$dry" = 1 ]; then echo "deploy: --dry-run, stopping here"; exit 0; fi
+  if [ "$tag" = "$last" ] && [ "$force" = 0 ]; then
+    echo "deploy: commit unchanged, skipping (use --force to override)"; exit 0
+  fi
+  bash "$DEPLOY_STATIC" "$sha" || { rc=$?; echo "deploy: FAILED $target tag=$tag (rc=$rc)" >&2; exit "$rc"; }
+  echo "$tag" > "$dir/last-deployed"
+  echo "deploy: done $target -> $tag"
+  exit 0
+fi
+
 if [ "$BUILD_MODE" = local ]; then
   echo "deploy: mode=LOCAL BUILD  app=$APP  running=${last:-unknown}"
 else

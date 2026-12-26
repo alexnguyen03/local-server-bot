@@ -11,3 +11,4 @@
 - [ADR-0009](0009.md): Bot runs as a systemd service, starts with the machine (Linux or WSL2)
 - [ADR-0010](0010.md): Security items deferred for now
 - [ADR-0011](0011.md): Not using Jenkins yet
+- [ADR-0012](0012.md): Flow 3: static sites published straight to nginx

@@ -25,6 +25,7 @@ jobs:
           python3 -m py_compile src/bot/bot.py
           jq empty ops/structure.json.example
           bash -n install.sh
+          bash tests/static.sh
 
       - name: Package
         run: tar czf local-server-bot.tar.gz src ops examples

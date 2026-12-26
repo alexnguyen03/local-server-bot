@@ -38,6 +38,9 @@ REQUIRED_KEYS=(GH_REPO APP DOCKHAND_STACK)
 # Optional, shown so you can see what value LS is actually using (the default applies when left empty/unset).
 OPTIONAL_KEYS=(HEALTH_URL TRACK_TAG BUILD_MODE BUILD_BRANCH BUILD_TYPE BUILD_REPO BUILD_DIR
                BUILD_CONTEXT BUILD_DOCKERFILE COMPOSE_REPO COMPOSE_PATH COMPOSE_REF)
+# BUILD_MODE=static (src/bin/deploy-static) needs neither an image nor Dockhand.
+STATIC_REQUIRED_KEYS=(GH_REPO BUILD_BRANCH STATIC_DIR WEB_ROOT)
+STATIC_OPTIONAL_KEYS=(BUILD_MODE BUILD_CMD STATIC_HOST HEALTH_URL)
 
 # explain an exit code so the reader knows what went wrong without looking it up
 explain() {
@@ -48,6 +51,8 @@ explain() {
     20)  echo "build on LS failed" ;;
     21)  echo "LS is missing a required build tool (JDK 21, Docker, git, or skopeo)" ;;
     22)  echo "this commit just failed to build recently (use /redeploy to force a retry now)" ;;
+    23)  echo "could not publish the site to the web server (check STATIC_HOST/WEB_ROOT, SSH key, permissions)" ;;
+    24)  echo "the site was published but HEALTH_URL did not answer OK" ;;
     64)  echo "bad arguments" ;;
     66)  echo "missing folder/service.env or compose.yaml" ;;
     75)  echo "this service is already being deployed by another run, wait and try again" ;;
@@ -128,11 +133,14 @@ case "$cmd" in
       merged="$(for f in "${files[@]}"; do [ -f "$f" ] && { tr -d '\r' < "$f"; echo; }; done)"
       ( set -a; . <(printf '%s\n' "$merged"); set +a   # subshell: this service's vars don't leak into the next one
         miss=()
+        if [ "${BUILD_MODE:-ghcr}" = static ]; then
+          REQUIRED_KEYS=("${STATIC_REQUIRED_KEYS[@]}"); OPTIONAL_KEYS=("${STATIC_OPTIONAL_KEYS[@]}")
+        fi
         for k in "${REQUIRED_KEYS[@]}"; do v="${!k:-}"; [ -n "$v" ] && [ "$v" != CHANGEME ] || miss+=("$k"); done
         if [ "${BUILD_MODE:-ghcr}" = local ]; then
           v="${BUILD_BRANCH:-}"; [ -n "$v" ] && [ "$v" != CHANGEME ] || miss+=("BUILD_BRANCH (BUILD_MODE=local)")
         fi
-        [ -n "${COMPOSE_REPO:-}" ] || [ -f "$d/compose.yaml" ] || miss+=("COMPOSE_REPO (or create $d/compose.yaml)")
+        [ "${BUILD_MODE:-ghcr}" = static ] || [ -n "${COMPOSE_REPO:-}" ] || [ -f "$d/compose.yaml" ] || miss+=("COMPOSE_REPO (or create $d/compose.yaml)")
         if [ "${#miss[@]}" -gt 0 ]; then
           say "   !! missing/unfilled: ${miss[*]}"
         else

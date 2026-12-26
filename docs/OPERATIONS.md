@@ -35,6 +35,39 @@ pip install python-telegram-bot --break-system-packages
 3. Fill in that `service.env` stub (see the warning `init` prints, or [examples/](../examples)).
 4. `sudo lsb update` (init again + restart in one step, if the bot's already running — `sudo lsb start` the first time) to pick up the new job, then try `/doctor_<env>` in Telegram or `deploy-bot "deploy uat <project> dry"` in a terminal.
 
+## Adding a static site (nginx, no Docker)
+
+For a plain website such as a landing page: the bot fetches the branch, runs a build command if there is one, and publishes one folder for nginx to serve.
+
+1. In `ops/structure.json` add a block with `"type": "static"`, then run `sudo lsb init`. Keep the name short: Telegram commands are limited to 32 characters, `redeploy_` and the env included.
+
+   ```json
+   { "env": "prod", "project": "landing", "type": "static" }
+   ```
+
+2. Fill in `/devops/prod/landing/service.env`:
+
+   ```bash
+   BUILD_MODE=static
+   GH_REPO=myorg/my-landing-page
+   BUILD_BRANCH=main
+   STATIC_DIR=public                     # the folder to publish, never the whole repo
+   WEB_ROOT=/var/www/my-landing-page
+   BUILD_CMD="python3 i18n/build.py"     # leave empty if there's nothing to build
+   STATIC_HOST=                          # user@host if nginx is on another machine
+   HEALTH_URL=https://example.com/
+   ```
+
+   A private repo also needs `GH_COMPOSE_TOKEN` (Contents: read on that repo) in `/devops/prod/.secrets`. `BUILD_CMD` runs as the bot's user on LS, without access to the tokens; install whatever it needs (node, python3...) system-wide.
+
+3. Point nginx at the `current` link, not at `WEB_ROOT` itself: `root /var/www/my-landing-page/current;`. No reload is needed on later deploys.
+
+4. If nginx is on another machine, set up the SSH key once, as root on LS: `ssh-copy-id user@host`. That user must be able to write to `WEB_ROOT`.
+
+5. `sudo lsb update`, then `/doctor_prod` and `/deploy_landing_prod` in Telegram. For automatic deploys after each push, add `"auto": true` to the block.
+
+Each deploy goes into `WEB_ROOT/releases/<tag>-<time>` and `current` is switched only once the copy is complete, so visitors never see a half-updated site. The last 3 releases are kept. If the build or the `HEALTH_URL` check fails, the previous version stays live. To go back by hand: `/auto_off`, then `deploy prod landing sha-xxxxxxx`.
+
 ## Letting a coworker issue commands
 
 Have them type `/id` in the group to get their `user_id`. Add it to `ALLOWED_USER_IDS` in the bot's env, then `systemctl restart deploy-bot`. You can see who ran what from the `RECV`/`DENY` lines in `bot.log`.
@@ -55,6 +88,8 @@ Have them type `/id` in the group to get their `user_id`. Add it to `ALLOWED_USE
 | Build failed (code 20) | The `!!` and `|` lines in Telegram; `/devops/uat/.../build.log` |
 | Jib `RegistryCredentialsNotSentException` | The `sendCredentialsOverHttp` flag must be present in `build-local` (both the `-D` and `JAVA_TOOL_OPTIONS` forms) |
 | Code 22 | This commit just failed to build; fix the code and push, or force a retry with `/redeploy_<x>_uat` |
+| Code 23 (static site) | LS couldn't write to `WEB_ROOT`: SSH key or host key not set up, folder permission, disk full, or `current` is a real folder instead of a link. See `build.log` |
+| Code 24 (static site) | Published, but `HEALTH_URL` didn't answer OK, so the previous release was restored |
 | Code 21 | A required tool is missing (git, skopeo, JDK 21, docker) |
 | Stack stuck `created`, no container | A required stack variable is missing in Dockhand, or the compose file has `pull_policy: never` |
 | "OK" but nothing's running | `HEALTH_URL` is empty; check directly in Dockhand |

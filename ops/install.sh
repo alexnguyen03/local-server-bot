@@ -40,7 +40,7 @@ do_install() {
   echo ">> [2/3] Deploy scripts -> $D/bin"
   mkdir -p "$D/bin" "$D/bot" "$D/uat"
   tmp="$(mktemp)"; trap 'rm -f "$tmp"' EXIT
-  for f in build-local deploy deploy-bot deploy-core.sh resolve-tag.sh lsb; do
+  for f in build-local deploy deploy-static deploy-bot deploy-core.sh resolve-tag.sh lsb; do
     sed 's/\r$//' "$SRC/bin/$f" > "$tmp"
     bash -n "$tmp" || { echo "!! Syntax error: $f"; exit 1; }
     install -m 755 "$tmp" "$D/bin/$f"
@@ -62,6 +62,9 @@ do_init() {
   jq empty "$HERE/structure.json" || { echo "!! ops/structure.json is not valid JSON"; exit 1; }
   jq -e '[.services[] | (.env and .project)] | all' "$HERE/structure.json" >/dev/null \
     || { echo "!! Every service in ops/structure.json needs env and project"; exit 1; }
+  # Telegram rejects commands over 32 characters, and the bot would crash on startup.
+  long="$(jq -r '.services[] | "redeploy_\(.project)_\(.env)" | select(length > 32)' "$HERE/structure.json")"
+  [ -z "$long" ] || { echo "!! Telegram command longer than 32 characters, shorten project/env in ops/structure.json: $long"; exit 1; }
   # Always world-writable, same reasoning as install.conf above: hand-edited from Windows/a GUI too.
   chmod 666 "$HERE/structure.json" 2>/dev/null || true
   cp "$HERE/structure.json" "$D/structure.json"
@@ -71,7 +74,23 @@ do_init() {
   while IFS=/ read -r env project; do
     dir="$D/$env/$project"
     mkdir -p "$dir"
-    if [ ! -f "$dir/service.env" ]; then
+    type="$(jq -r --arg e "$env" --arg p "$project" 'first(.services[] | select(.env == $e and .project == $p)) | .type // ""' "$HERE/structure.json")"
+    if [ ! -f "$dir/service.env" ] && [ "$type" = static ]; then
+      cat > "$dir/service.env" <<'EOT'
+# Static site served by nginx (no Docker). Fill these in, then run /doctor_<env> to check again.
+BUILD_MODE=static
+GH_REPO=CHANGEME          # <owner>/<repo> on GitHub
+BUILD_BRANCH=main
+STATIC_DIR=CHANGEME       # folder to publish, relative to the repo, e.g. public or dist
+WEB_ROOT=CHANGEME         # e.g. /var/www/mysite; nginx root must be <WEB_ROOT>/current
+
+# ---- optional ----
+BUILD_CMD=                # quote it, e.g. "npm ci && npm run build"; empty = nothing to build
+STATIC_HOST=              # user@host over SSH; empty = nginx runs on this machine
+HEALTH_URL=               # empty = skip the check after publishing
+EOT
+      created_env="$created_env\n  $dir/service.env"
+    elif [ ! -f "$dir/service.env" ]; then
       cat > "$dir/service.env" <<'EOT'
 # ---- required: fill these in, then run /doctor_<env> (or "deploy-bot doctor") to check again ----
 GH_REPO=CHANGEME          # <owner>/<image-repo> on GitHub, e.g. myorg/myservice

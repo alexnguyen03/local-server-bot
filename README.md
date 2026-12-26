@@ -99,7 +99,7 @@ Most of this also works as Telegram commands once the bot is running (`/status_u
 
 ```
 /devops
-├── bin/                   deploy, deploy-bot, deploy-core.sh, build-local, resolve-tag.sh, lsb   (install)
+├── bin/                   deploy, deploy-static, deploy-bot, deploy-core.sh, build-local, resolve-tag.sh, lsb   (install)
 ├── bot/                   bot.py, .venv/, .env (your BOT_TOKEN etc.)                              (install + init)
 ├── bot.allow              <- generated from structure.json, see its content below                (init)
 ├── structure.json         <- a copy of ops/structure.json                                         (init)
@@ -136,6 +136,10 @@ prod/webadmin
 ```
 
 Only `payments-api`/`uat` has `/dry_payments_api_uat`, because `"dry": true` was only set on that one block — add it to another block to get a dry-run command there too. Auto-deploy defaults to every service with `"auto": true` (here: `deploy_payments_api_uat,deploy_webadmin_uat`), overridable per-bot in `.env`'s `AUTO_DEPLOY` without reinstalling.
+
+### Static sites (nginx, no Docker)
+
+A block with `"type": "static"` deploys a plain website instead: the bot pulls the repo, builds it if needed, and publishes it to nginx on LS or on another server over SSH. Same Telegram commands, no registry or Dockhand. See [docs/OPERATIONS.md](docs/OPERATIONS.md#adding-a-static-site-nginx-no-docker).
 
 ## Read next
 
@@ -197,6 +201,7 @@ Useful when testing a change before it's merged to `main` (the one-liners always
 
 ```
 src/bot/bot.py          Telegram bot (python-telegram-bot, long polling)
+src/bin/deploy-static   build a static site and publish it for nginx (locally or over SSH)
 src/bin/deploy          deploy entry point (resolve tag, build locally or mirror, call the core)
 src/bin/deploy-core.sh  mirror/verify, update the Dockhand stack, health check, rollback, image cleanup
 src/bin/deploy-bot      the safe gateway between the bot and deploy (allowlist, syntax checks)
