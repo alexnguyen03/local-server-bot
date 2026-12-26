@@ -93,8 +93,39 @@ render_compose() {
   printf '%s\n' "$out"
 }
 
+# Dockhand answers {"jobId":...} at once and works in the background: wait for the real result.
+# Returns 0 = succeeded (or the answer had no job), 1 = failed or too slow, 2 = the job can't be read
+wait_job() {
+  local id end=$((SECONDS + $2)) body code; id=$(jq -r '.jobId? // empty' "$1" 2>/dev/null || true)
+  [ -n "$id" ] || return 0
+  while [ "$SECONDS" -lt "$end" ]; do
+    body=$(curl -s -m 10 -b "$JAR" -w '\n%{http_code}' "$DOCKHAND_URL/api/jobs/$id" 2>/dev/null || true)
+    code=${body##*$'\n'}; body=${body%$'\n'*}
+    [ "$code" != 404 ] || return 2
+    case "$(jq -r 'if .status == "running" then "running" elif .status == "error" or .result.success == false then "failed" elif .status == "done" then "ok" else "" end' <<<"$body" 2>/dev/null || true)" in
+      ok) return 0 ;;
+      failed) echo "!! Dockhand: $(jq -r '.result.error // "unknown error"' <<<"$body" | tr '\n' ' ' | tail -c 280)" >&2; return 1 ;;
+    esac
+    sleep 2
+  done
+  echo "!! Dockhand still hasn't finished after ${2}s" >&2
+  return 1
+}
+
+# A host prune deletes the layers of an image that is still being pulled, and services deploy in parallel:
+# redeploys share this lock, a prune needs it alone.
+exec 8>"${PRUNE_LOCK:-$HOME/.ls-deploy-prune.lock}"
+
 redeploy() {
-  local compose t=$SECONDS; compose=$(render_compose "$1") || return 1
+  local rc=0
+  flock -s -w 300 8 || { echo "!! waited too long for an image prune to finish" >&2; return 1; }
+  send_compose "$1" || rc=$?
+  flock -u 8
+  return "$rc"
+}
+
+send_compose() {
+  local compose rc=0 t=$SECONDS; compose=$(render_compose "$1") || return 1
   : > "$LOG"
   echo ">> redeploy $DOCKHAND_STACK -> $1"
   jq -n --arg c "$compose" '{content:$c, restart:true}' \
@@ -106,7 +137,13 @@ redeploy() {
   # SSE always returns HTTP 200: an empty log or a success:false/error in it both count as a failure
   [ -s "$LOG" ] || { echo "!! Dockhand returned an empty response" >&2; return 1; }
   if grep -Eq '"success" *: *false|"error"' "$LOG"; then echo "!! Dockhand reported an error: $(head -c 400 "$LOG")" >&2; return 1; fi
-  return 0
+  wait_job "$LOG" "${JOB_TIMEOUT:-600}" || rc=$?
+  if [ "$rc" = 2 ]; then
+    echo ">> could not read the job result from Dockhand, relying on the container check; skipping the host prune"
+    HOST_PRUNE=0; return 0
+  fi
+  [ "$rc" = 0 ] && echo ">> Dockhand finished after $((SECONDS - t))s"
+  return "$rc"
 }
 
 # Containers of the stack per Dockhand (GET /api/containers): named <stack>-<service>-N, prints "name=state"
@@ -225,11 +262,14 @@ cleanup_old() {
 # Optional: ask Dockhand to delete every image NOT used by any container on the CS host (docker image prune -a).
 host_prune() {
   [ "$HOST_PRUNE" = 1 ] || return 0
-  if curl -fsS -m 30 -b "$JAR" -X POST "$DOCKHAND_URL/api/prune/images?env=$DOCKHAND_ENV_ID&dangling=false" >/dev/null 2>&1; then
-    echo ">> pruning unused images on the CS host: request sent, Dockhand runs it in the background"
+  flock -n -x 8 || { echo ">> pruning images on the CS host: another service is deploying, skipping this time"; return 0; }
+  if curl -fsS -m 30 -b "$JAR" -X POST "$DOCKHAND_URL/api/prune/images?env=$DOCKHAND_ENV_ID&dangling=false" -o "$LOG" 2>/dev/null \
+      && wait_job "$LOG" 240; then
+    echo ">> pruned unused images on the CS host"
   else
-    echo ">> pruning images on the CS host: the call to Dockhand failed, skipping"
+    echo ">> pruning images on the CS host: failed or unconfirmed, ignored"
   fi
+  flock -u 8
 }
 
 mirror "$TAG"

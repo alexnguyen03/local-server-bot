@@ -26,6 +26,7 @@ jobs:
           jq empty ops/structure.json.example
           bash -n install.sh
           bash tests/static.sh
+          bash tests/core.sh
 
       - name: Package
         run: tar czf local-server-bot.tar.gz src ops examples

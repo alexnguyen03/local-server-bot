@@ -225,7 +225,7 @@ CS has no outbound internet and nothing from outside can call into it either; LS
 
 ## Release pipeline
 
-`.github/workflows/release.yml` runs on every push to `main`: syntax-checks every script in `src/bin/*` and `bot.py`, runs `tests/static.sh`, packages `src/`, `ops/`, `examples/` into a tarball, and publishes it as a rolling `latest` GitHub Release (tag and release both get recreated each time, so it always tracks `main`'s current HEAD). `install.sh`/`install.ps1`/`lsb install` all fetch that same tarball.
+`.github/workflows/release.yml` runs on every push to `main`: syntax-checks every script in `src/bin/*` and `bot.py`, runs `tests/static.sh` and `tests/core.sh`, packages `src/`, `ops/`, `examples/` into a tarball, and publishes it as a rolling `latest` GitHub Release (tag and release both get recreated each time, so it always tracks `main`'s current HEAD). `install.sh`/`install.ps1`/`lsb install` all fetch that same tarball.
 
 ## Working from a local checkout
 
@@ -250,6 +250,7 @@ src/bin/build-local     build on LS (Jib or Docker) and push straight to CS
 src/bin/resolve-tag.sh  find the latest tag on GHCR (flow 1)
 src/bin/lsb             CLI wrapper (install/init/update/start/stop/deploy/status/doctor), installed onto PATH
 tests/static.sh         end-to-end test of the static site flow (Linux/WSL)
+tests/core.sh           deploy-core.sh against a fake Dockhand
 examples/               sample config (no real secrets)
 ops/install.sh          install|init|start|stop — the real installer, called by every entry point below
 ops/install-service.sh  systemd unit install, called by 'start'
